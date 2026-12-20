@@ -94,7 +94,9 @@ The strange results are generally intentional.
 
 ## Version
 
-**AssTap-8 1.1**
+**AssTap-8 1.2**
+
+Pause before loading aligned stems to start them together with Play. For free-running playback, load while the transport is running. Resync restores full-length loops and crossfades the tracks back into phase. The settings menu offers Uniform and Alternating modes. The LIMIT light indicates master limiter activity separately from the VU needles.
 
 ## Licence
 

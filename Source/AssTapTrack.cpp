@@ -463,6 +463,142 @@ void AssTapTrack::setTimeTemperament(double normalizedTime)
 }
 
 //==============================================================================
+bool AssTapTrack::hasLoadedAudio() const
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+    return loadedLengthInSamples > 0;
+}
+
+void AssTapTrack::stopMutationAtCurrentState()
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+
+    mutateEnabled = false;
+    mutateButton.setButtonText("MUTATE");
+
+    currentJourney = MutationJourney::none;
+    loopTargetActive = false;
+    resyncWidening = false;
+    volumeSamplesRemaining = 0;
+    panSamplesRemaining = 0;
+    filterSamplesRemaining = 0;
+    octaveTogglePending = false;
+}
+
+void AssTapTrack::prepareSynchronizedStart()
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+
+    if (loadedLengthInSamples <= 0)
+        return;
+
+    loopStartNormalized = targetLoopStartNormalized = 0.0;
+    loopEndNormalized = targetLoopEndNormalized = 1.0;
+    loopTargetActive = false;
+    resyncWidening = false;
+
+    playPosition = 0.0;
+    incomingPosition = 0.0;
+    reversePlayback = false;
+    halfSpeedActive = false;
+    crossfadeActive = false;
+    crossfadeSamplesDone = 0;
+    turnState = TurnState::idle;
+    octaveTogglePending = false;
+    octaveTransitionActive = false;
+    octaveTransitionState = OctaveTransitionState::idle;
+
+    resyncCrossfadeActive = false;
+    resyncCrossfadeHeld = false;
+    resyncIncomingPosition = 0.0;
+    resyncCrossfadeSamplesDone = 0;
+    boundaryDecisionMade = false;
+}
+
+void AssTapTrack::beginResyncWidening(double durationSeconds)
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+
+    if (loadedLengthInSamples <= 0)
+        return;
+
+    mutateEnabled = false;
+    mutateButton.setButtonText("MUTATE");
+    currentJourney = MutationJourney::none;
+    volumeSamplesRemaining = 0;
+    panSamplesRemaining = 0;
+    filterSamplesRemaining = 0;
+    octaveTogglePending = false;
+
+    loopJourneyStartStartNormalized = loopStartNormalized;
+    loopJourneyStartEndNormalized = loopEndNormalized;
+    targetLoopStartNormalized = 0.0;
+    targetLoopEndNormalized = 1.0;
+    loopJourneyElapsedSeconds = 0.0;
+    loopJourneyDurationSeconds = juce::jmax(0.001, durationSeconds);
+    loopTargetActive = true;
+    resyncWidening = true;
+}
+
+void AssTapTrack::cancelResyncWidening()
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+
+    if (!resyncWidening)
+        return;
+
+    loopTargetActive = false;
+    resyncWidening = false;
+    currentJourney = MutationJourney::none;
+}
+
+bool AssTapTrack::hasFinishedResyncWidening() const
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+    return loadedLengthInSamples <= 0 || !resyncWidening;
+}
+
+void AssTapTrack::beginResyncCrossfade(double durationSeconds, double phaseSeconds)
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+
+    if (loadedLengthInSamples <= 0)
+        return;
+
+    if (resyncCrossfadeActive)
+    {
+        // A cancelled crossfade keeps its exact blend alive. A later RESYNC
+        // continues that musical return without a discontinuity.
+        resyncCrossfadeHeld = false;
+        return;
+    }
+
+    resyncIncomingPosition = std::fmod(phaseSeconds * sourceSampleRate,
+        static_cast<double>(loadedLengthInSamples));
+    resyncCrossfadeSamplesDone = 0;
+    resyncCrossfadeTotalSamples = juce::jmax<juce::int64>(
+        1,
+        static_cast<juce::int64>(
+            juce::jmax(0.001, durationSeconds) * deviceSampleRate));
+    resyncCrossfadeActive = true;
+    resyncCrossfadeHeld = false;
+}
+
+void AssTapTrack::holdResyncCrossfade()
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+
+    if (resyncCrossfadeActive)
+        resyncCrossfadeHeld = true;
+}
+
+bool AssTapTrack::hasFinishedResyncCrossfade() const
+{
+    const juce::ScopedLock stateLock(audioStateLock);
+    return loadedLengthInSamples <= 0 || !resyncCrossfadeActive;
+}
+
+//==============================================================================
 double AssTapTrack::chooseJourneySeconds()
 {
     const double t =
@@ -1144,6 +1280,15 @@ void AssTapTrack::processBlock(juce::AudioBuffer<float>& output,
         (sourceSampleRate / deviceSampleRate)
         * speedMultiplier;
 
+    const double fullSpeedSourceStep =
+        sourceSampleRate / deviceSampleRate;
+
+    // The usual tape wrap overlaps the next pass and shortens the cycle.
+    // A full-length stem must keep the original file period to stay in phase
+    // with an incoming Resync head or another stem.
+    const bool fullLengthLoop =
+        loopStartNormalized == 0.0 && loopEndNormalized == 1.0;
+
     const double currentLoopLengthSourceSamples =
         juce::jmax(1.0, loopEnd - loopStart);
 
@@ -1253,7 +1398,7 @@ void AssTapTrack::processBlock(juce::AudioBuffer<float>& output,
             if (!reversePlayback)
             {
                 shouldWrap =
-                    playPosition >=
+                    !fullLengthLoop && playPosition >=
                     loopEnd - loopCrossfadeSourceSamples;
             }
             else
@@ -1478,6 +1623,34 @@ void AssTapTrack::processBlock(juce::AudioBuffer<float>& output,
             }
 
             //------------------------------------------------------------------
+            // RESYNC is deliberately independent of the short wrap head above.
+            // It dissolves whatever this tape is currently doing into a clean,
+            // forward, full-length playhead launched from source position zero.
+
+            if (resyncCrossfadeActive)
+            {
+                const float progress = juce::jlimit(
+                    0.0f,
+                    1.0f,
+                    static_cast<float>(resyncCrossfadeSamplesDone)
+                        / static_cast<float>(resyncCrossfadeTotalSamples));
+
+                const float outgoingGain = std::cos(
+                    progress * juce::MathConstants<float>::halfPi);
+                const float incomingGain = std::sin(
+                    progress * juce::MathConstants<float>::halfPi);
+
+                float resyncSample = getSourceSample(
+                    channel,
+                    resyncIncomingPosition);
+
+                resyncSample *= getSafetyGain(resyncIncomingPosition);
+                resyncSample *= sourceNormalizationGain;
+
+                result = result * outgoingGain + resyncSample * incomingGain;
+            }
+
+            //------------------------------------------------------------------
             // TURN:
             // fade completely to silence before flipping direction.
 
@@ -1644,6 +1817,43 @@ void AssTapTrack::processBlock(juce::AudioBuffer<float>& output,
         }
 
         //----------------------------------------------------------------------
+        // The RESYNC destination always runs forward at normal tape speed and
+        // wraps over the complete source. Equal-length stems therefore retain
+        // the common launch phase established by MainComponent.
+
+        if (resyncCrossfadeActive)
+        {
+            resyncIncomingPosition += fullSpeedSourceStep;
+
+            if (resyncIncomingPosition >= totalSourceSamples)
+                resyncIncomingPosition -= totalSourceSamples;
+
+            if (!resyncCrossfadeHeld)
+                ++resyncCrossfadeSamplesDone;
+
+            if (resyncCrossfadeSamplesDone >= resyncCrossfadeTotalSamples)
+            {
+                playPosition = resyncIncomingPosition;
+                loopStartNormalized = targetLoopStartNormalized = 0.0;
+                loopEndNormalized = targetLoopEndNormalized = 1.0;
+                loopTargetActive = false;
+                resyncWidening = false;
+                reversePlayback = false;
+                halfSpeedActive = false;
+                crossfadeActive = false;
+                crossfadeSamplesDone = 0;
+                turnState = TurnState::idle;
+                octaveTogglePending = false;
+                octaveTransitionActive = false;
+                octaveTransitionState = OctaveTransitionState::idle;
+                resyncCrossfadeActive = false;
+                resyncCrossfadeHeld = false;
+                resyncCrossfadeSamplesDone = 0;
+                boundaryDecisionMade = false;
+            }
+        }
+
+        //----------------------------------------------------------------------
         // OCTAVE state machine.
 
         if (octaveTransitionState ==
@@ -1753,7 +1963,9 @@ void AssTapTrack::processBlock(juce::AudioBuffer<float>& output,
             if (!reversePlayback &&
                 playPosition >= loopEnd)
             {
-                playPosition = loopStart;
+                playPosition = fullLengthLoop
+                    ? std::fmod(playPosition, loopEnd)
+                    : loopStart;
                 boundaryDecisionMade = false;
             }
 
@@ -2790,6 +3002,11 @@ void AssTapTrack::loadAudioFile()
                     loopEndNormalized;
 
                 loopTargetActive = false;
+                resyncWidening = false;
+                resyncCrossfadeActive = false;
+                resyncCrossfadeHeld = false;
+                resyncIncomingPosition = 0.0;
+                resyncCrossfadeSamplesDone = 0;
 
                 playPosition =
                     loopStartNormalized
@@ -2970,6 +3187,7 @@ void AssTapTrack::timerUpdate()
             loopStartNormalized = targetLoopStartNormalized;
             loopEndNormalized = targetLoopEndNormalized;
             loopTargetActive = false;
+            resyncWidening = false;
 
             if (currentJourney == MutationJourney::loop)
                 currentJourney = MutationJourney::none;

@@ -59,6 +59,15 @@ namespace
                 .withStyle("Bold"));
         }
     };
+
+    class AssTapTransportButtonLookAndFeel : public juce::LookAndFeel_V4
+    {
+    public:
+        juce::Font getTextButtonFont(juce::TextButton&, int) override
+        {
+            return juce::Font(juce::FontOptions(8.5f).withStyle("Bold"));
+        }
+    };
 }
 
 
@@ -115,6 +124,44 @@ MainComponent::MainComponent()
     recordingThread.startThread();
 
     //--------------------------------------------------------------------------
+    // Global transport and musical reform controls.
+
+    transportButtonLookAndFeel =
+        std::make_unique<AssTapTransportButtonLookAndFeel>();
+
+    addAndMakeVisible(pauseButton);
+    pauseButton.setLookAndFeel(transportButtonLookAndFeel.get());
+    pauseButton.setColour(juce::TextButton::buttonColourId,
+        juce::Colour(70, 96, 67));
+    pauseButton.setColour(juce::TextButton::buttonOnColourId,
+        juce::Colour(116, 145, 90));
+    pauseButton.setColour(juce::TextButton::textColourOffId,
+        juce::Colour(220, 232, 205));
+    pauseButton.setColour(juce::TextButton::textColourOnId,
+        juce::Colours::white);
+    pauseButton.onClick = [this] { togglePause(); };
+
+    addAndMakeVisible(resyncButton);
+    resyncButton.setLookAndFeel(transportButtonLookAndFeel.get());
+    resyncButton.setColour(juce::TextButton::buttonColourId,
+        juce::Colour(57, 103, 128));
+    resyncButton.setColour(juce::TextButton::buttonOnColourId,
+        juce::Colour(104, 173, 205));
+    resyncButton.setColour(juce::TextButton::textColourOffId,
+        juce::Colour(211, 235, 244));
+    resyncButton.setColour(juce::TextButton::textColourOnId,
+        juce::Colours::white);
+    resyncButton.onClick = [this] { toggleResync(); };
+
+    addAndMakeVisible(resyncSettingsButton);
+    resyncSettingsButton.setLookAndFeel(transportButtonLookAndFeel.get());
+    resyncSettingsButton.setColour(juce::TextButton::buttonColourId,
+        juce::Colour(42, 54, 60));
+    resyncSettingsButton.setColour(juce::TextButton::textColourOffId,
+        juce::Colour(185, 202, 209));
+    resyncSettingsButton.onClick = [this] { showResyncSettings(); };
+
+    //--------------------------------------------------------------------------
     // Global TIME
     //
     // This does not synchronize the tracks. It only shifts the range from
@@ -150,6 +197,9 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     recordButton.setLookAndFeel(nullptr);
+    pauseButton.setLookAndFeel(nullptr);
+    resyncButton.setLookAndFeel(nullptr);
+    resyncSettingsButton.setLookAndFeel(nullptr);
     timeKnob.setLookAndFeel(nullptr);
 
     stopRecording();
@@ -251,6 +301,63 @@ void MainComponent::getNextAudioBlock(
 
     auto& output = *bufferToFill.buffer;
     const int numSamples = bufferToFill.numSamples;
+
+    if (transportPaused.load(std::memory_order_relaxed))
+    {
+        bufferToFill.clearActiveBufferRegion();
+        masterRmsL.store(0.0f, std::memory_order_relaxed);
+        masterRmsR.store(0.0f, std::memory_order_relaxed);
+
+        if (auto* writer = activeWriter.load(std::memory_order_acquire))
+        {
+            const float* channels[2]
+            {
+                output.getReadPointer(0, bufferToFill.startSample),
+                output.getReadPointer(juce::jmin(1, output.getNumChannels() - 1),
+                    bufferToFill.startSample)
+            };
+
+            writer->write(channels, numSamples);
+        }
+
+        return;
+    }
+
+    // Resync destinations are armed by the GUI timer but launched here, once,
+    // at a shared audio-block boundary. This avoids a possible one-block skew
+    // between tracks if the message and audio threads happen to interleave.
+    const int launchMask =
+        pendingResyncLaunchMask.load(std::memory_order_acquire);
+
+    const double launchSeconds =
+        pendingResyncCrossfadeSeconds.load(std::memory_order_acquire);
+
+    if (launchMask != 0)
+    {
+        if (launchMask == 0x55)
+            alternatingElapsedSamples = 0;
+
+        const double phaseSeconds = launchMask == 0xaa
+            ? static_cast<double>(alternatingElapsedSamples) / masterSampleRate
+            : 0.0;
+        std::array<AssTapTrack*, 8> tracks
+        {
+            &track1, &track2, &track3, &track4,
+            &track5, &track6, &track7, &track8
+        };
+
+        for (size_t index = 0; index < tracks.size(); ++index)
+        {
+            if ((launchMask & (1 << index)) != 0)
+                tracks[index]->beginResyncCrossfade(launchSeconds, phaseSeconds);
+        }
+
+        int expected = launchMask;
+        pendingResyncLaunchMask.compare_exchange_strong(expected, 0,
+            std::memory_order_acq_rel);
+    }
+
+    alternatingElapsedSamples += numSamples;
 
     // Make sure track buffers are large enough.
     if (trackBuffer1.getNumSamples() < numSamples)
@@ -659,15 +766,6 @@ void MainComponent::paint(juce::Graphics& g)
 
     auto drawVu = [&](juce::Rectangle<float> r, float level, const juce::String& lr)
         {
-            if (overloadWarningActive)
-            {
-                const auto warning = juce::Colour(235, 48, 38);
-                g.setColour(warning.withAlpha(0.16f));
-                g.fillRoundedRectangle(r.expanded(7.0f), 7.0f);
-                g.setColour(warning.withAlpha(0.92f));
-                g.drawRoundedRectangle(r.expanded(5.0f), 6.0f, 2.0f);
-            }
-
             g.setColour(juce::Colours::black.withAlpha(0.72f));
             g.fillRoundedRectangle(r.expanded(4.0f), 4.0f);
             auto face = r.reduced(3.0f);
@@ -744,6 +842,15 @@ void MainComponent::paint(juce::Graphics& g)
     const float mx = getWidth() * 0.5f - total * 0.5f;
     drawVu({ mx,13.0f,mw,mh }, vuDisplayL, "L");
     drawVu({ mx + mw + mg,13.0f,mw,mh }, vuDisplayR, "R");
+
+    // The needles show average output level. Brief peaks can engage the
+    // master limiter even when both needles are well below the red ticks.
+    g.setColour(overloadWarningActive
+        ? juce::Colour(245, 105, 95)
+        : juce::Colour(145, 145, 145));
+    g.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+    g.drawText("LIMIT", static_cast<int>(mx), 71,
+        static_cast<int>(total), 14, juce::Justification::centred, false);
 
     const struct { const char* name; juce::Colour colour; } legend[] = {
         {"LOOP",juce::Colour(155,110,220)},
@@ -849,11 +956,14 @@ void MainComponent::resized()
     const int legendGutter = 32;
     bounds.removeFromRight(legendGutter);
     const int topPanelHeight = juce::jlimit(
-        94, 126, (int)(getHeight() * 0.115f));
+        158, 176, (int)(getHeight() * 0.19f));
     bounds.removeFromTop(topPanelHeight);
 
     timeKnob.setBounds(getWidth() - 204, 18, 94, 80);
     recordButton.setBounds(getWidth() - 80, 29, 52, 42);
+    pauseButton.setBounds(getWidth() - 80, 76, 52, 34);
+    resyncButton.setBounds(getWidth() - 80, 115, 52, 34);
+    resyncSettingsButton.setBounds(getWidth() - 104, 122, 20, 20);
 
     const int gap = 2;
     const int available = juce::jmax(0, bounds.getHeight() - gap * 7);
@@ -867,6 +977,223 @@ void MainComponent::resized()
     track6.setBounds(bounds.removeFromTop(trackHeight)); bounds.removeFromTop(gap);
     track7.setBounds(bounds.removeFromTop(trackHeight)); bounds.removeFromTop(gap);
     track8.setBounds(bounds.removeFromTop(trackHeight));
+}
+
+//==============================================================================
+void MainComponent::togglePause()
+{
+    std::array<AssTapTrack*, 8> tracks
+    {
+        &track1, &track2, &track3, &track4,
+        &track5, &track6, &track7, &track8
+    };
+
+    const bool willPause =
+        !transportPaused.load(std::memory_order_relaxed);
+
+    if (willPause)
+    {
+        synchronizedStartArmed = std::none_of(
+            tracks.begin(), tracks.end(),
+            [](const AssTapTrack* track) { return track->hasLoadedAudio(); });
+
+        transportPaused.store(true, std::memory_order_relaxed);
+        pauseButton.setButtonText("PLAY");
+        pauseButton.setToggleState(true, juce::dontSendNotification);
+        return;
+    }
+
+    if (synchronizedStartArmed)
+    {
+        for (auto* track : tracks)
+            track->prepareSynchronizedStart();
+    }
+
+    synchronizedStartArmed = false;
+    transportPaused.store(false, std::memory_order_relaxed);
+    pauseButton.setButtonText("PAUSE");
+    pauseButton.setToggleState(false, juce::dontSendNotification);
+}
+
+void MainComponent::toggleResync()
+{
+    if (resyncStage != ResyncStage::idle)
+    {
+        cancelResync();
+        return;
+    }
+
+    std::array<AssTapTrack*, 8> tracks
+    {
+        &track1, &track2, &track3, &track4,
+        &track5, &track6, &track7, &track8
+    };
+
+    const bool anythingLoaded = std::any_of(
+        tracks.begin(), tracks.end(),
+        [](const AssTapTrack* track) { return track->hasLoadedAudio(); });
+
+    if (!anythingLoaded)
+        return;
+
+    const double durationSeconds = getResyncJourneySeconds();
+
+    for (auto* track : tracks)
+        track->beginResyncWidening(durationSeconds);
+
+    resyncStage = ResyncStage::widening;
+}
+
+void MainComponent::cancelResync()
+{
+    std::array<AssTapTrack*, 8> tracks
+    {
+        &track1, &track2, &track3, &track4,
+        &track5, &track6, &track7, &track8
+    };
+
+    for (auto* track : tracks)
+    {
+        track->cancelResyncWidening();
+        track->holdResyncCrossfade();
+    }
+
+    // The widening and crossfade amount both stop exactly where they are. Any
+    // already-audible second playhead keeps running at that held blend, so the
+    // cancellation itself cannot click, jump, or mute the performance.
+    resyncStage = ResyncStage::idle;
+    pendingResyncLaunchMask.store(0, std::memory_order_release);
+    resyncButton.setToggleState(false, juce::dontSendNotification);
+}
+
+void MainComponent::showResyncSettings()
+{
+    juce::PopupMenu menu;
+
+    menu.addItem(1, "Uniform", true,
+        resyncPattern == ResyncPattern::uniform);
+    menu.addItem(2, "Alternating", true,
+        resyncPattern == ResyncPattern::alternating);
+
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(resyncSettingsButton),
+        [this](int result)
+        {
+            if (result == 1)
+                resyncPattern = ResyncPattern::uniform;
+            else if (result == 2)
+                resyncPattern = ResyncPattern::alternating;
+        });
+}
+
+double MainComponent::getResyncJourneySeconds() const
+{
+    const double temperament = juce::jlimit(
+        0.0, 1.0, timeKnob.getValue() / 100.0);
+
+    // This is the centre of the same TIME-dependent range used by the normal
+    // mutation brain: 20-45 seconds at minimum, 45-200 at maximum. RESYNC uses
+    // one shared value so a Uniform bank actually reforms uniformly.
+    const double minimumSeconds = 20.0 + 25.0 * temperament;
+    const double maximumSeconds = 45.0 + 155.0 * temperament * temperament;
+    return (minimumSeconds + maximumSeconds) * 0.5;
+}
+
+void MainComponent::updateResyncProcedure()
+{
+    std::array<AssTapTrack*, 8> tracks
+    {
+        &track1, &track2, &track3, &track4,
+        &track5, &track6, &track7, &track8
+    };
+
+    auto allFinished = [](auto first, auto last, auto predicate)
+    {
+        return std::all_of(first, last, predicate);
+    };
+
+    if (resyncStage == ResyncStage::widening)
+    {
+        if (!allFinished(tracks.begin(), tracks.end(),
+            [](const AssTapTrack* track)
+            {
+                return track->hasFinishedResyncWidening();
+            }))
+        {
+            return;
+        }
+
+        if (resyncPattern == ResyncPattern::uniform)
+        {
+            pendingResyncCrossfadeSeconds.store(
+                getResyncJourneySeconds(), std::memory_order_release);
+            pendingResyncLaunchMask.store(0xff, std::memory_order_release);
+            resyncStage = ResyncStage::uniformCrossfade;
+        }
+        else
+        {
+            pendingResyncCrossfadeSeconds.store(
+                getResyncJourneySeconds(), std::memory_order_release);
+            pendingResyncLaunchMask.store(0x55, std::memory_order_release);
+            resyncStage = ResyncStage::oddCrossfade;
+        }
+
+        return;
+    }
+
+    if (resyncStage == ResyncStage::uniformCrossfade)
+    {
+        if (pendingResyncLaunchMask.load(std::memory_order_acquire) != 0)
+            return;
+
+        if (allFinished(tracks.begin(), tracks.end(),
+            [](const AssTapTrack* track)
+            {
+                return track->hasFinishedResyncCrossfade();
+            }))
+        {
+            resyncStage = ResyncStage::idle;
+        }
+
+        return;
+    }
+
+    if (resyncStage == ResyncStage::oddCrossfade)
+    {
+        if (pendingResyncLaunchMask.load(std::memory_order_acquire) != 0)
+            return;
+
+        bool oddFinished = true;
+
+        for (size_t index = 0; index < tracks.size(); index += 2)
+            oddFinished = oddFinished
+                && tracks[index]->hasFinishedResyncCrossfade();
+
+        if (oddFinished)
+        {
+            pendingResyncCrossfadeSeconds.store(
+                getResyncJourneySeconds(), std::memory_order_release);
+            pendingResyncLaunchMask.store(0xaa, std::memory_order_release);
+            resyncStage = ResyncStage::evenCrossfade;
+        }
+
+        return;
+    }
+
+    if (resyncStage == ResyncStage::evenCrossfade)
+    {
+        if (pendingResyncLaunchMask.load(std::memory_order_acquire) != 0)
+            return;
+
+        bool evenFinished = true;
+
+        for (size_t index = 1; index < tracks.size(); index += 2)
+            evenFinished = evenFinished
+                && tracks[index]->hasFinishedResyncCrossfade();
+
+        if (evenFinished)
+            resyncStage = ResyncStage::idle;
+    }
 }
 
 
@@ -893,6 +1220,20 @@ void MainComponent::timerCallback()
     track6.timerUpdate();
     track7.timerUpdate();
     track8.timerUpdate();
+
+    updateResyncProcedure();
+
+    if (resyncStage != ResyncStage::idle)
+    {
+        const double phase = std::fmod(
+            juce::Time::getMillisecondCounterHiRes(), 1600.0) / 1600.0;
+        const bool glow = phase < 0.58;
+        resyncButton.setToggleState(glow, juce::dontSendNotification);
+    }
+    else
+    {
+        resyncButton.setToggleState(false, juce::dontSendNotification);
+    }
 
     const float ml = masterRmsL.load(std::memory_order_relaxed);
     const float mr = masterRmsR.load(std::memory_order_relaxed);

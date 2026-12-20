@@ -30,6 +30,17 @@ public:
     // Called by MainComponent's 30 Hz GUI timer.
     void timerUpdate();
 
+    // Global transport / reform controls supplied by MainComponent.
+    bool hasLoadedAudio() const;
+    void prepareSynchronizedStart();
+    void stopMutationAtCurrentState();
+    void beginResyncWidening(double durationSeconds);
+    void cancelResyncWidening();
+    bool hasFinishedResyncWidening() const;
+    void beginResyncCrossfade(double durationSeconds, double phaseSeconds);
+    void holdResyncCrossfade();
+    bool hasFinishedResyncCrossfade() const;
+
 private:
     void loadAudioFile();
 
@@ -134,7 +145,7 @@ private:
 
     float sourceNormalizationGain = 1.0f;
 
-    static constexpr double normalizationTargetDb = -20.0;
+    static constexpr double normalizationTargetDb = -23.0;
     static constexpr double normalizationMaxBoostDb = 12.0;
     static constexpr double normalizationMaxCutDb = -18.0;
 
@@ -264,6 +275,15 @@ private:
 
     bool mutateEnabled = false;
     MutationJourney currentJourney = MutationJourney::none;
+
+    // RESYNC uses a separate full-length playhead so normal loop wrapping can
+    // continue while the current performance dissolves into a clean start.
+    bool resyncWidening = false;
+    bool resyncCrossfadeActive = false;
+    bool resyncCrossfadeHeld = false;
+    double resyncIncomingPosition = 0.0;
+    juce::int64 resyncCrossfadeSamplesDone = 0;
+    juce::int64 resyncCrossfadeTotalSamples = 1;
 
     juce::Random random;
 

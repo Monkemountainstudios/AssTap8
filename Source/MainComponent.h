@@ -25,6 +25,21 @@ public:
     void timerCallback() override;
 
 private:
+    enum class ResyncPattern
+    {
+        uniform,
+        alternating
+    };
+
+    enum class ResyncStage
+    {
+        idle,
+        widening,
+        uniformCrossfade,
+        oddCrossfade,
+        evenCrossfade
+    };
+
     // Global journey-time temperament shared by all tracks.
     juce::Slider timeKnob;
     std::unique_ptr<juce::LookAndFeel> timeKnobLookAndFeel;
@@ -60,7 +75,11 @@ private:
     //--------------------------------------------------------------------------
     // WHAT-YOU-HEAR master recorder.
     juce::TextButton recordButton{ "REC" };
+    juce::TextButton pauseButton{ "PAUSE" };
+    juce::TextButton resyncButton{ "RESYNC" };
+    juce::TextButton resyncSettingsButton{ "..." };
     std::unique_ptr<juce::LookAndFeel> recordButtonLookAndFeel;
+    std::unique_ptr<juce::LookAndFeel> transportButtonLookAndFeel;
     juce::TimeSliceThread recordingThread{ "AssTap Recording Thread" };
 
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> threadedWriter;
@@ -79,9 +98,23 @@ private:
     double overloadWarningUntilMs = 0.0;
     bool overloadWarningActive = false;
 
+    std::atomic<bool> transportPaused{ false };
+    bool synchronizedStartArmed = false;
+    ResyncPattern resyncPattern = ResyncPattern::uniform;
+    ResyncStage resyncStage = ResyncStage::idle;
+    std::atomic<int> pendingResyncLaunchMask{ 0 };
+    std::atomic<double> pendingResyncCrossfadeSeconds{ 30.0 };
+    juce::int64 alternatingElapsedSamples = 0;
+
     void toggleRecording();
     void startRecording();
     void stopRecording();
+    void togglePause();
+    void toggleResync();
+    void cancelResync();
+    void showResyncSettings();
+    void updateResyncProcedure();
+    double getResyncJourneySeconds() const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
