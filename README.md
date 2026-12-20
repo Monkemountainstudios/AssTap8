@@ -3,7 +3,7 @@
 
 AssTap-8 is an eight-track asynchronous audio-loop machine for Windows and macOS.
 
-Each Tape plays and evolves independently. Rather than synchronising material to a common clock, AssTap-8 allows loops to drift, mutate, reverse, filter, change level and pan, move through their source material, and gradually form new relationships over time.
+Each Tape can play and evolve independently. Start with free-running loops or launch aligned stems together, then let individual tracks drift, reverse, move through their source material, or change filter, level and pan.
 
 It is intended as an instrument for generative music, ambient composition, experimental looping, sound collage, and turning perfectly sensible recordings into things they were never supposed to become.
 
@@ -13,7 +13,7 @@ Load up to eight audio files.
 
 Each Tape has its own playback state and can run independently of every other Tape. Enable **MUTATE** and the machine will gradually make decisions about that Tape over time.
 
-AssTap-8 is deliberately not a conventional synchronised looper. There is no requirement for matching tempos, matching lengths, bars, beats, or even remotely compatible source material.
+Free-running playback accepts different tempos, lengths and source material. For a synchronized start, use stems exported from the same timeline position, including any leading silence. Export them to the same length if you want them to stay aligned across repeats.
 
 A three-second sound can coexist with a five-minute recording.
 
@@ -27,13 +27,28 @@ Or you can fill all eight Tapes with goats. The machine will not stop you.
 
 [Read the AssTap-8 manual](AT8Manual.pdf)
  
-Basically you load sound into each "tape" and if you want press mutate. The machine will then mutate the playback as set by the Probability setting.
+### Start playing
+
+- **Free run.** Load a file while playback is running and that Tape starts immediately in its own loop.
+- **Synchronized start.** Press **Pause** before loading any stems. Load your aligned files, then press **Play** to launch them together from the beginning with full-length loops. During a performance, Pause and Play stop and resume the transport at its current position.
+- **Mutate.** Enable **MUTATE** on individual Tapes to let them evolve while the other tracks keep playing. The **PROB** control sets the chance of a new mutation.
 
 The activity displays beneath each "Tape" show the movement and destination of the major mutation processes:
 
 `LOOP  FILTER  VOL  PAN  DIR  OCT`
 
-You just set back and listen. 
+### Bring the tracks back together
+
+Press **Resync** to disengage Mutate, widen the loops to full length, and crossfade into aligned playback. **TIME** sets the pace, and Resync blinks while the return is in progress.
+
+- **Uniform** crossfades all loaded tracks together.
+- **Alternating** brings back tracks 1, 3, 5 and 7 first, then fades tracks 2, 4, 6 and 8 into the same phase.
+
+Choose the pattern from the **…** menu next to Resync. Press **Resync** again to stop the return while playback continues. If the crossfade has started, the current blend holds.
+
+### Set the mix level
+
+Use each Tape's **TRIM** to balance the mix. Load-time leveling helps bring files into a similar range. The VU needles show average output level, while **LIMIT** lights when a peak engages the master limiter.
 
 ## Using space as a musical tool
 
@@ -96,7 +111,7 @@ The strange results are generally intentional.
 
 **AssTap-8 1.2**
 
-Pause before loading aligned stems to start them together with Play. For free-running playback, load while the transport is running. Resync restores full-length loops and crossfades the tracks back into phase. The settings menu offers Uniform and Alternating modes. The LIMIT light indicates master limiter activity separately from the VU needles.
+[Download AssTap-8 v1.2](https://github.com/Monkemountainstudios/AssTap8/releases/tag/v1.2)
 
 ## Licence
 
